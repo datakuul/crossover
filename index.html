@@ -18,6 +18,8 @@
   #book { margin:0 auto; }
   #book .page { background:#fff; overflow:hidden; }
   #book .page img { width:100%; height:100%; display:block; object-fit:contain; user-select:none; -webkit-user-drag:none; }
+  #book .page.pending { background:radial-gradient(ellipse at 50% 40%, #4a1a9e, #1a0647 70%); }
+  #book .page.pending::after { content:"Loading page…"; position:absolute; left:0; right:0; top:48%; text-align:center; color:#e9dcff; font-size:.9rem; }
   .loading { color:var(--muted); text-align:center; padding:40px 16px; line-height:1.5; }
   .bar { width:220px; height:6px; background:rgba(255,255,255,.15); border-radius:3px; margin:10px auto 0; overflow:hidden; }
   .bar div { height:100%; width:0; background:var(--accent); transition:width .2s; }
@@ -28,6 +30,21 @@
   nav button:disabled { opacity:.35; cursor:default; }
   #counter { min-width:110px; text-align:center; color:var(--muted); font-size:.9rem; }
   .hint { text-align:center; color:var(--muted); font-size:.8rem; margin:-8px 0 12px; }
+  .loading { margin:0 auto; }
+  #zoomBtn { background:var(--accent); color:#21164a; border-color:var(--accent); font-weight:600; }
+  /* full-size reader */
+  .zoom { position:fixed; inset:0; z-index:100; background:#15102e; display:flex; flex-direction:column; }
+  .zoom[hidden] { display:none; }
+  .zbar { display:flex; gap:8px; align-items:center; justify-content:center; padding:8px 10px; flex-wrap:wrap; }
+  .zbar button { font:inherit; font-size:1rem; color:#fff; background:rgba(255,255,255,.12); border:1px solid rgba(255,255,255,.3);
+                 border-radius:999px; padding:8px 16px; min-height:44px; min-width:44px; cursor:pointer; }
+  .zbar button:disabled { opacity:.35; }
+  .zbar .big { font-size:1.4rem; line-height:1; padding:6px 16px; }
+  .zsp { flex:1; }
+  #zcount, #zlevel { color:var(--muted); font-size:.9rem; min-width:90px; text-align:center; }
+  #zlevel { min-width:50px; }
+  .zscroll { flex:1; overflow:auto; -webkit-overflow-scrolling:touch; background:#2a2150; }
+  #zimg { display:block; margin:0 auto; max-width:none; height:auto; background:#fff; }
 </style>
 </head>
 <body>
@@ -47,9 +64,26 @@
   <button id="prev" aria-label="Previous page" disabled>◀ Prev</button>
   <span id="counter"></span>
   <button id="next" aria-label="Next page" disabled>Next ▶</button>
+  <button id="zoomBtn" disabled>Zoom in to read</button>
   <a id="download" href="programme.pdf" download>Download PDF</a>
 </nav>
-<div class="hint">Swipe or tap the page corners to turn</div>
+<div class="hint">Swipe or tap the page corners to turn · tap “Zoom in to read” to see a page full size</div>
+
+<div class="zoom" id="zoom" hidden role="dialog" aria-label="Page reader">
+  <div class="zbar">
+    <button id="zclose">✕ Close</button>
+    <span class="zsp"></span>
+    <button id="zout" class="big" aria-label="Make smaller">−</button>
+    <span id="zlevel"></span>
+    <button id="zin" class="big" aria-label="Make bigger">+</button>
+  </div>
+  <div class="zscroll" id="zscroll"><img id="zimg" alt=""></div>
+  <div class="zbar">
+    <button id="zprev">◀ Prev</button>
+    <span id="zcount"></span>
+    <button id="znext">Next ▶</button>
+  </div>
+</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.js"></script>
@@ -61,7 +95,10 @@
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
   const $ = id => document.getElementById(id);
-  let flip = null, total = 0;
+  let flip = null, total = 0, pdf = null, images = [];
+  const hi = [];
+  const LEVELS = [1, 1.25, 1.5, 2, 2.5, 3];
+  let zi = 0, zl = 0;
 
   function bookSize(ratio) {
     // Fit two pages side by side on wide screens, one page on phones
@@ -92,15 +129,31 @@
       d.className = 'page';
       if (n === 0 || n === images.length - 1) d.dataset.density = 'hard';   // stiff front and back covers
       const img = document.createElement('img');
-      img.src = src; img.alt = 'Programme page ' + (n + 1); img.draggable = false;
+      img.alt = 'Programme page ' + (n + 1); img.draggable = false; img.dataset.n = n;
+      if (src) img.src = src; else { img.src = BLANK; d.classList.add('pending'); }
       d.appendChild(img);
       container.appendChild(d);
       return d;
     });
   }
 
+  const BLANK = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  let targetW = 900;
+  async function renderPage(n) {            // n is 0-based
+    const page = await pdf.getPage(n + 1);
+    const vp = page.getViewport({ scale: targetW / page.getViewport({ scale: 1 }).width });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    images[n] = canvas.toDataURL('image/jpeg', 0.85);
+    document.querySelectorAll('#book img[data-n="' + n + '"]').forEach(img => {
+      img.src = images[n]; img.parentElement.classList.remove('pending');
+    });
+  }
+
   async function start() {
-    let pdf;
     try {
       pdf = await pdfjsLib.getDocument(PDF_FILE).promise;
     } catch (e) {
@@ -111,20 +164,13 @@
     const firstVp = (await pdf.getPage(1)).getViewport({ scale: 1 });
     const ratio = firstVp.height / firstVp.width;
 
-    // Render each PDF page to a sharp image
-    const targetW = Math.min(1400, Math.round(Math.min(window.innerWidth, 900) * Math.min(window.devicePixelRatio || 1, 2)));
-    const images = [];
-    for (let n = 1; n <= total; n++) {
-      const page = await pdf.getPage(n);
-      const vp = page.getViewport({ scale: targetW / page.getViewport({ scale: 1 }).width });
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.floor(vp.width);
-      canvas.height = Math.floor(vp.height);
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-      images.push(canvas.toDataURL('image/jpeg', 0.88));
-      $('progress').style.width = Math.round(n / total * 100) + '%';
+    // Show the book as soon as the first pages are ready; the rest fill in while people read
+    targetW = Math.min(1400, Math.round(Math.min(window.innerWidth, 900) * Math.min(window.devicePixelRatio || 1, 2)));
+    images = new Array(total).fill('');
+    const firstBatch = Math.min(3, total);
+    for (let n = 0; n < firstBatch; n++) {
+      await renderPage(n);
+      $('progress').style.width = Math.round((n + 1) / firstBatch * 100) + '%';
     }
 
     $('loading').remove();
@@ -144,9 +190,29 @@
     flip.on('changeOrientation', updateNav);
     updateNav();
 
+    // Fill in the remaining pages in the background
+    (async () => {
+      const hint = document.querySelector('.hint'), hintText = hint.textContent;
+      for (let n = firstBatch; n < total; n++) {
+        hint.textContent = 'Loading pages… ' + (n + 1) + ' of ' + total;
+        await renderPage(n);
+      }
+      hint.textContent = hintText;
+    })();
+
+    $('zoomBtn').disabled = false;
+    $('zoomBtn').addEventListener('click', () => openZoom(flip.getCurrentPageIndex()));
     $('prev').addEventListener('click', () => flip.flipPrev());
     $('next').addEventListener('click', () => flip.flipNext());
     document.addEventListener('keydown', e => {
+      if (!$('zoom').hidden) {
+        if (e.key === 'Escape') closeZoom();
+        if (e.key === 'ArrowLeft') showZoom(zi - 1);
+        if (e.key === 'ArrowRight') showZoom(zi + 1);
+        if (e.key === '+' || e.key === '=') setLevel(zl + 1);
+        if (e.key === '-') setLevel(zl - 1);
+        return;
+      }
       if (e.key === 'ArrowLeft') flip.flipPrev();
       if (e.key === 'ArrowRight') flip.flipNext();
     });
@@ -173,6 +239,56 @@
       }, 250);
     });
   }
+
+  // ---------- full-size reader ----------
+  async function hiRes(n) {
+    if (hi[n]) return hi[n];
+    const page = await pdf.getPage(n + 1);
+    const vp = page.getViewport({ scale: 1800 / page.getViewport({ scale: 1 }).width });
+    const c = document.createElement('canvas');
+    c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    hi[n] = c.toDataURL('image/jpeg', 0.9);
+    return hi[n];
+  }
+  function setLevel(l) {
+    zl = Math.max(0, Math.min(LEVELS.length - 1, l));
+    const base = Math.min($('zscroll').clientWidth, 900);
+    $('zimg').style.width = Math.round(base * LEVELS[zl]) + 'px';
+    $('zlevel').textContent = Math.round(LEVELS[zl] * 100) + '%';
+    $('zout').disabled = zl === 0; $('zin').disabled = zl === LEVELS.length - 1;
+  }
+  async function showZoom(n) {
+    if (n < 0 || n >= total) return;
+    zi = n;
+    $('zcount').textContent = 'Page ' + (n + 1) + ' of ' + total;
+    $('zprev').disabled = n === 0; $('znext').disabled = n === total - 1;
+    $('zimg').alt = 'Programme page ' + (n + 1);
+    $('zimg').src = images[n] || BLANK;
+    $('zscroll').scrollTo(0, 0);
+    const src = await hiRes(n);
+    if (zi === n) $('zimg').src = src;
+  }
+  function openZoom(n) {
+    $('zoom').hidden = false;
+    document.body.style.overflow = 'hidden';
+    setLevel(0);
+    showZoom(n);
+  }
+  function closeZoom() {
+    $('zoom').hidden = true;
+    document.body.style.overflow = '';
+    if (flip && zi !== flip.getCurrentPageIndex()) flip.turnToPage(zi);
+    updateNav();
+  }
+  $('zclose').addEventListener('click', closeZoom);
+  $('zin').addEventListener('click', () => setLevel(zl + 1));
+  $('zout').addEventListener('click', () => setLevel(zl - 1));
+  $('zprev').addEventListener('click', () => showZoom(zi - 1));
+  $('znext').addEventListener('click', () => showZoom(zi + 1));
+  $('zimg').addEventListener('dblclick', () => setLevel(zl < 3 ? 3 : 0));
+  window.addEventListener('resize', () => { if (!$('zoom').hidden) setLevel(zl); });
 
   start();
 }
