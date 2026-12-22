@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RCCG Overcomers House Bristol – Crossover Night Service</title>
+<style>
+  :root { --bg:#21164a; --ink:#ffffff; --muted:#c9c1e8; --accent:#f2c14e; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; }
+  body { margin:0; background:radial-gradient(ellipse at top, #3a2a7a 0%, var(--bg) 60%); color:var(--ink);
+         font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; display:flex; flex-direction:column; }
+  header { text-align:center; padding:14px 12px 6px; }
+  header h1 { margin:0; font-size:1.15rem; letter-spacing:.02em; }
+  header p { margin:2px 0 0; color:var(--muted); font-size:.9rem; }
+  main { flex:1; display:flex; align-items:center; justify-content:center; padding:8px; min-height:0; }
+  #stage { width:100%; display:flex; justify-content:center; }
+  #book { margin:0 auto; }
+  #book .page { background:#fff; overflow:hidden; }
+  #book .page img { width:100%; height:100%; display:block; object-fit:contain; user-select:none; -webkit-user-drag:none; }
+  .loading { color:var(--muted); text-align:center; padding:40px 16px; line-height:1.5; }
+  .bar { width:220px; height:6px; background:rgba(255,255,255,.15); border-radius:3px; margin:10px auto 0; overflow:hidden; }
+  .bar div { height:100%; width:0; background:var(--accent); transition:width .2s; }
+  nav { display:flex; align-items:center; justify-content:center; gap:10px; padding:8px 12px 16px; flex-wrap:wrap; }
+  nav button, nav a { font:inherit; font-size:.95rem; color:var(--ink); background:rgba(255,255,255,.1); border:1px solid rgba(255,255,255,.25);
+                      border-radius:999px; padding:9px 16px; cursor:pointer; text-decoration:none; min-height:44px; display:inline-flex; align-items:center; }
+  nav button:hover, nav a:hover { background:rgba(255,255,255,.2); }
+  nav button:disabled { opacity:.35; cursor:default; }
+  #counter { min-width:110px; text-align:center; color:var(--muted); font-size:.9rem; }
+  .hint { text-align:center; color:var(--muted); font-size:.8rem; margin:-8px 0 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>RCCG Overcomers House Bristol</h1>
+  <p>2026/2027 Crossover Night Service</p>
+</header>
+
+<main>
+  <div id="stage">
+    <div class="loading" id="loading">Opening the programme…<div class="bar"><div id="progress"></div></div></div>
+    <div id="book"></div>
+  </div>
+</main>
+
+<nav>
+  <button id="prev" aria-label="Previous page" disabled>◀ Prev</button>
+  <span id="counter"></span>
+  <button id="next" aria-label="Next page" disabled>Next ▶</button>
+  <a id="download" href="programme.pdf" download>Download PDF</a>
+</nav>
+<div class="hint">Swipe or tap the page corners to turn</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.js"></script>
+<script>
+{
+  // ---- Settings ----
+  const PDF_FILE = 'programme.pdf';   // put your programme PDF next to this file with this name
+
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+  const $ = id => document.getElementById(id);
+  let flip = null, total = 0;
+
+  function bookSize(ratio) {
+    // Fit two pages side by side on wide screens, one page on phones
+    const availW = Math.min(window.innerWidth - 24, 1400);
+    const availH = document.querySelector('main').getBoundingClientRect().height - 16;
+    const spread = availW >= 700;
+    let pageW = spread ? availW / 2 : availW;
+    if (pageW * ratio > availH) pageW = availH / ratio;
+    pageW = Math.max(Math.floor(pageW), 240);
+    return { pageW, pageH: Math.floor(pageW * ratio), spread };
+  }
+
+  function updateNav() {
+    if (!flip) return;
+    const i = flip.getCurrentPageIndex();
+    const orientation = flip.getOrientation();
+    const spread = orientation === 'landscape' && i > 0 && i + 1 < total;   // two pages showing
+    $('counter').textContent = spread
+      ? 'Pages ' + (i + 1) + '–' + (i + 2) + ' of ' + total
+      : 'Page ' + (i + 1) + ' of ' + total;
+    $('prev').disabled = i <= 0;
+    $('next').disabled = (i + (spread ? 2 : 1)) >= total;
+  }
+
+  function makePages(container, images) {
+    return images.map((src, n) => {
+      const d = document.createElement('div');
+      d.className = 'page';
+      if (n === 0 || n === images.length - 1) d.dataset.density = 'hard';   // stiff front and back covers
+      const img = document.createElement('img');
+      img.src = src; img.alt = 'Programme page ' + (n + 1); img.draggable = false;
+      d.appendChild(img);
+      container.appendChild(d);
+      return d;
+    });
+  }
+
+  async function start() {
+    let pdf;
+    try {
+      pdf = await pdfjsLib.getDocument(PDF_FILE).promise;
+    } catch (e) {
+      $('loading').textContent = 'The programme could not be opened. Please check that programme.pdf has been uploaded.';
+      return;
+    }
+    total = pdf.numPages;
+    const firstVp = (await pdf.getPage(1)).getViewport({ scale: 1 });
+    const ratio = firstVp.height / firstVp.width;
+
+    // Render each PDF page to a sharp image
+    const targetW = Math.min(1400, Math.round(Math.min(window.innerWidth, 900) * Math.min(window.devicePixelRatio || 1, 2)));
+    const images = [];
+    for (let n = 1; n <= total; n++) {
+      const page = await pdf.getPage(n);
+      const vp = page.getViewport({ scale: targetW / page.getViewport({ scale: 1 }).width });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(vp.width);
+      canvas.height = Math.floor(vp.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      images.push(canvas.toDataURL('image/jpeg', 0.88));
+      $('progress').style.width = Math.round(n / total * 100) + '%';
+    }
+
+    $('loading').remove();
+    const { pageW, pageH } = bookSize(ratio);
+    flip = new St.PageFlip($('book'), {
+      width: pageW,
+      height: pageH,
+      size: 'fixed',
+      showCover: true,
+      usePortrait: true,
+      maxShadowOpacity: 0.45,
+      mobileScrollSupport: false,
+      flippingTime: 700
+    });
+    flip.loadFromHTML(makePages($('book'), images));
+    flip.on('flip', updateNav);
+    flip.on('changeOrientation', updateNav);
+    updateNav();
+
+    $('prev').addEventListener('click', () => flip.flipPrev());
+    $('next').addEventListener('click', () => flip.flipNext());
+    document.addEventListener('keydown', e => {
+      if (e.key === 'ArrowLeft') flip.flipPrev();
+      if (e.key === 'ArrowRight') flip.flipNext();
+    });
+
+    // Rebuild at the new size if the screen is rotated or resized
+    let lastW = window.innerWidth, timer;
+    window.addEventListener('resize', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (Math.abs(window.innerWidth - lastW) < 60) return;
+        lastW = window.innerWidth;
+        const at = flip.getCurrentPageIndex();
+        const s = bookSize(ratio);
+        flip.destroy();
+        const el = document.createElement('div'); el.id = 'book';
+        $('stage').appendChild(el);
+        flip = new St.PageFlip(el, { width: s.pageW, height: s.pageH, size: 'fixed', showCover: true,
+                                     usePortrait: true, maxShadowOpacity: 0.45, mobileScrollSupport: false,
+                                     flippingTime: 700, startPage: at });
+        flip.loadFromHTML(makePages(el, images));
+        flip.on('flip', updateNav);
+        flip.on('changeOrientation', updateNav);
+        updateNav();
+      }, 250);
+    });
+  }
+
+  start();
+}
+</script>
+</body>
+</html>
